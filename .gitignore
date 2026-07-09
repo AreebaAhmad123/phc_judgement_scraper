@@ -15,3 +15,5 @@ debug_responses/
 downloaded_pdfs/**/*.pdf
 downloaded_pdfs/
 downloaded_pdfs/**/*
+config.bat
+node_modules
