@@ -41,6 +41,7 @@ Usage
     # downloaded_pdfs/ folder, copy them in first, e.g.:
     #   cp /path/to/old/downloaded_pdfs/*.pdf downloaded_pdfs/
 """
+import utils.session
 import argparse
 import json
 import os
