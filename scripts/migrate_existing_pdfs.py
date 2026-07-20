@@ -1,7 +1,7 @@
-"""Pre-seed pdfs/ from PDFs you already have in another folder, so a
+r"""Pre-seed pdfs/ from PDFs you already have in another folder, so a
 normal `phc_scraper.cli --legacy-scrape` run finds them already in place
 and skips downloading them.
-
+python scripts\migrate_existing_pdfs.py --source-dir "C:\Users\Admin\Music\phc-scraper - Copy\downloaded_pdfs"
 Why this exists
 ----------------
 download_pdf()'s "already downloaded, skip" check in pdf_downloader.py is
@@ -83,12 +83,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from phc_scraper import config
 from phc_scraper.http_client import ThrottledClient
 from phc_scraper.logging_setup import configure_logging, logger
-from phc_scraper.naming import local_pdf_path, pdf_leaf
+from phc_scraper.naming import local_pdf_path, pdf_leaf, sc_source_file
 from phc_scraper.parser import parse_results_table
 from phc_scraper.scraper import fetch_year_html
 
 _PDF_MAGIC = b"%PDF-"
 _NORMALIZE = re.compile(r"[^a-z0-9]")
+_TRAILING_PDF_EXT = re.compile(r"\.pdf$", re.IGNORECASE)
 
 
 def _looks_like_pdf(path):
@@ -100,10 +101,26 @@ def _looks_like_pdf(path):
 
 
 def _normalize(name):
-    """Lowercase, strip extension, drop every non-alphanumeric character.
-    Used to compare a URL leaf ('2026PHC153') against a source filename
-    that might be '2026 PHC 153 (final).pdf', '2026_PHC_153.pdf', etc."""
-    stem = os.path.splitext(name)[0]
+    """Lowercase, strip a trailing .pdf extension (if present), drop every
+    non-alphanumeric character. Used to compare a URL leaf ('2026PHC153')
+    against a source filename that might be '2026 PHC 153 (final).pdf',
+    '2026_PHC_153.pdf', etc.
+
+    Deliberately does NOT use os.path.splitext() here. This function is
+    called on two different kinds of input: local filenames, which still
+    have their real '.pdf' extension, and `pdf_leaf(url)` output, which is
+    ALREADY extension-less. Pakistani case numbers are full of internal
+    dots ('Cr.A-No.-188-A-of-2023', 'cr.a_no._482-2019'), and
+    os.path.splitext() blindly treats everything after the LAST dot in a
+    string as "the extension" -- so calling it on an already-extensionless
+    leaf silently chops off real content (e.g. 'cr.a_no._482-2019' ->
+    stem 'cr.a_no', losing '_482-2019' entirely). That corrupted key was
+    the actual cause of most 'too short/generic' collisions and unmatched
+    SC judgments: a leaf and its matching local file were often identical
+    strings, but only the leaf's key got truncated. Stripping a literal
+    trailing '.pdf' (if any) instead of guessing at "the extension" fixes
+    both input shapes identically."""
+    stem = _TRAILING_PDF_EXT.sub("", name)
     return _NORMALIZE.sub("", stem.lower())
 
 
@@ -163,9 +180,9 @@ def migrate(source_dir, years, dry_run, min_key_len, allow_ambiguous_guess):
                sum(len(v) for v in main_index.values()),
                sum(len(v) for v in sc_index.values()), source_dir)
 
-    stats = {"already_present": 0, "matched_copied": 0, "matched_rejected_not_pdf": 0,
-              "skipped_too_generic": 0, "skipped_ambiguous": 0, "matched_ambiguous_forced": 0,
-              "unmatched": 0}
+    stats = {"already_present": 0, "matched_copied_main": 0, "matched_copied_sc": 0,
+              "matched_rejected_not_pdf": 0, "skipped_too_generic": 0, "skipped_ambiguous": 0,
+              "matched_ambiguous_forced": 0, "unmatched": 0}
     unmatched_urls = []
     seen = set()
 
@@ -173,15 +190,26 @@ def migrate(source_dir, years, dry_run, min_key_len, allow_ambiguous_guess):
         if (field, url) in seen:
             continue
         seen.add((field, url))
+        is_sc = field == "sc_judgment_pdf_url"
 
-        target_path = local_pdf_path(url)
-        target_name = os.path.basename(target_path)
+        # SC judgments belong under config.SC_PDF_DIR (pdfs/sc_judgments/)
+        # with their own filename prefix (sc_source_file()), not the flat
+        # config.PDF_DIR + court-prefix filename that local_pdf_path()
+        # always returns - see pdf_downloader.download_pdf()'s matching
+        # kind-based handling.
+        if is_sc:
+            target_dir = config.SC_PDF_DIR
+            target_name = sc_source_file(url)
+        else:
+            target_dir = config.PDF_DIR
+            target_name = os.path.basename(local_pdf_path(url))
+        target_path = os.path.join(target_dir, target_name)
 
         if os.path.exists(target_path) and os.path.getsize(target_path) >= config.MIN_PDF_BYTES:
             stats["already_present"] += 1
             continue
 
-        pool = sc_index if field == "sc_judgment_pdf_url" else main_index
+        pool = sc_index if is_sc else main_index
         key = _normalize(pdf_leaf(url))
         candidates = pool.get(key, [])
 
@@ -225,18 +253,22 @@ def migrate(source_dir, years, dry_run, min_key_len, allow_ambiguous_guess):
             continue
 
         if dry_run:
-            logger.info("[dry-run] Would copy %s -> pdfs/%s", chosen, target_name)
+            logger.info("[dry-run] Would copy (%s) %s -> pdfs/%s",
+                       "SC" if is_sc else "main", chosen, target_name)
         else:
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
             shutil.copy2(chosen, target_path)
-            logger.info("Seeded %s <- %s", target_name, chosen)
-        stats["matched_copied"] += 1
+            logger.info("Seeded (%s) %s <- %s", "SC" if is_sc else "main", target_name, chosen)
+        stats["matched_copied_sc" if is_sc else "matched_copied_main"] += 1
 
+    total_copied = stats["matched_copied_main"] + stats["matched_copied_sc"]
     logger.info(
-        "Migration %s: already_present=%d matched_copied=%d matched_ambiguous_forced=%d "
-        "skipped_too_generic=%d skipped_ambiguous=%d rejected_not_pdf=%d unmatched=%d",
+        "Migration %s: already_present=%d matched_copied=%d (main=%d, sc_judgments=%d) "
+        "matched_ambiguous_forced=%d skipped_too_generic=%d skipped_ambiguous=%d "
+        "rejected_not_pdf=%d unmatched=%d",
         "(dry-run)" if dry_run else "complete",
-        stats["already_present"], stats["matched_copied"], stats["matched_ambiguous_forced"],
+        stats["already_present"], total_copied, stats["matched_copied_main"],
+        stats["matched_copied_sc"], stats["matched_ambiguous_forced"],
         stats["skipped_too_generic"], stats["skipped_ambiguous"],
         stats["matched_rejected_not_pdf"], stats["unmatched"],
     )
