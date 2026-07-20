@@ -5,7 +5,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from phc_scraper.pdf_downloader import _looks_like_pdf, _safe_filename
+from phc_scraper.pdf_downloader import _brief_dest_path, _looks_like_pdf, _safe_filename
+from phc_scraper import config
 
 
 class TestPdfContentValidation(unittest.TestCase):
@@ -58,6 +59,16 @@ class TestSafeFilename(unittest.TestCase):
         name = _safe_filename("https://example.com/judgments/W.P%20No:1?.pdf")
         for char in '\\/:*?"<>|':
             self.assertNotIn(char, name)
+
+
+class TestBriefDestPath(unittest.TestCase):
+    def test_sc_dest_dir_is_used_when_provided(self):
+        rel_path, abs_path = _brief_dest_path(
+            "https://example.com/judgments/foo.pdf",
+            dest_dir=config.SC_PDF_DIR,
+        )
+        self.assertTrue(rel_path.startswith("pdfs/sc_judgments/"))
+        self.assertEqual(abs_path, os.path.join(config.PROJECT_ROOT, rel_path))
 
 
 if __name__ == "__main__":

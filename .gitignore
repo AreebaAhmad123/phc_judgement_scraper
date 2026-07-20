@@ -22,8 +22,6 @@ markdown/
 metadata/
 
 # Secrets - never commit any of these
-.env
-.env.local
 .env.*.local
 client_secret.json
 token.json
@@ -31,7 +29,6 @@ service_account.json
 
 # IDE and Editor config
 .idea/
-.vscode/
 *.swp
 *.swo
 *~
@@ -65,3 +62,5 @@ htmlcov/
 # System files
 Thumbs.db
 *.log
+config.bat
+node_modules
